@@ -22,5 +22,6 @@
   },
   "displayOptions": {
     "inputMethod": "drag"
-  }
+  },
+  "agentTool": true
 }

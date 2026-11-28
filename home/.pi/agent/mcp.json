@@ -32,6 +32,7 @@
     },
     "agentation": {
       "command": "npx",
+      "cwd": "~/",
       "args": [
         "-y",
         "agentation-mcp",
@@ -62,6 +63,10 @@
       "description": "Paper Desktop design canvas: read and edit frames, layers, styles, tokens, and comment threads in the open Paper file",
       "exposure": "direct",
       "timeout": 120
+    },
+    "sentry": {
+      "url": "https://mcp.sentry.dev/mcp",
+      "description": "Sentry organization, project, issue and trace evidence; use read-only operations for research"
     }
   }
 }
