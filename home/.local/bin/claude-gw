@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+APP=https://opencode.cloudflare.dev
+TOKEN=$(cloudflared access token -app="$APP" 2>/dev/null || true)
+if [ -z "$TOKEN" ]; then
+  cloudflared access login --no-verbose -app="$APP" >/dev/null
+  TOKEN=$(cloudflared access token -app="$APP")
+fi
+
+# Keep saved Claude login credentials from overriding gateway authentication.
+# Normal `claude` continues to use its existing configuration.
+export CLAUDE_CONFIG_DIR="${CLAUDE_GW_CONFIG_DIR:-$HOME/.claude-gw}"
+
+export ANTHROPIC_BASE_URL=https://gateway.opencode.cloudflare.dev/anthropic
+export ANTHROPIC_AUTH_TOKEN=unused
+export ANTHROPIC_CUSTOM_HEADERS="cf-access-token: ${TOKEN}
+X-Requested-With: xmlhttprequest"
+
+exec claude "$@"
