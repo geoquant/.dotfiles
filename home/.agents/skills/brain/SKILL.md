@@ -3,6 +3,7 @@ name: brain
 description: >-
   Read/write brain files (Obsidian vault at brain/). Use for any task that persists knowledge —
   reflection, planning, or direct edits. Triggers: brain/ modifications, "add to brain".
+disable-model-invocation: true
 ---
 
 # Brain

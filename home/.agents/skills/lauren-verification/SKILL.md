@@ -1,6 +1,7 @@
 ---
 name: lauren-verification
 description: Verify changed behavior through a running product, following Lauren Tan's feature-map and evidence approach. Use to design a project verification skill, build a feature map, or prove a user-visible change works.
+disable-model-invocation: true
 ---
 
 # Behavior-level verification

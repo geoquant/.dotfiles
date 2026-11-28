@@ -22,32 +22,6 @@ clone_source() {
     fi
 }
 
-configure_muster() {
-    # Role models stay machine-local, including private gateway overlays.
-    python3 - <<'PY'
-import json, os, pathlib, tempfile
-home = pathlib.Path.home()
-settings = json.loads((home / '.pi/agent/settings.json').read_text())
-provider, model = settings.get('defaultProvider'), settings.get('defaultModel')
-roster = home / '.config/muster/roster.json'
-if roster.exists() or not provider or not model:
-    raise SystemExit(0)
-roster.parent.mkdir(parents=True, exist_ok=True)
-value = {'version': 1, 'roles': {role: {'model': f'{provider}/{model}',
-    'thinking': 'medium' if role == 'worker' else 'high', 'compactAt': 150000}
-    for role in ['desk', 'hawk', 'boss', 'worker', 'judge']}}
-fd, temporary = tempfile.mkstemp(dir=roster.parent)
-try:
-    with os.fdopen(fd, 'w') as output:
-        json.dump(value, output, indent=2)
-        output.write('\n')
-    # Never overwrite a roster created by another process.
-    os.link(temporary, roster)
-finally:
-    os.unlink(temporary)
-PY
-}
-
 case "${1:-help}" in
     sync)
         [[ $# == 1 ]] || { echo 'Usage: agent-tooling sync' >&2; exit 2; }
@@ -67,16 +41,15 @@ case "${1:-help}" in
             [[ -z "$source" || "$source" == \#* ]] && continue
             # CLI-relative paths resolve from cwd, not the settings directory.
             if [[ "$source" == '../../.local/share/pstack-pi' ]]; then
-                grep -Fqx "  $source" <<< "$installed" && continue
+                grep -Fqx -e "  $source" -e "  $source (filtered)" <<< "$installed" && continue
                 source="$HOME/.local/share/pstack-pi"
             fi
-            if ! grep -Fqx "  $source" <<< "$installed"; then pi install "$source"; fi
+            if ! grep -Fqx -e "  $source" -e "  $source (filtered)" <<< "$installed"; then pi install "$source"; fi
         done < "$config/pi-packages.txt"
         mkdir -p "$sources"
         for repo in joelhooks/rat-stack mattpocock/skills poteto/brainmaxxing poteto/noodle poteto/how poteto/verification-skill-example; do
             clone_source "$repo"
         done
-        configure_muster
         echo 'Sources refreshed. Vendored skill forks are preserved; review upstream diffs before merging.'
         ;;
     rat-check)
@@ -113,21 +86,19 @@ case "${1:-help}" in
         while IFS= read -r source; do
             [[ -z "$source" || "$source" == \#* ]] && continue
             if [[ "$source" == '../../.local/share/pstack-pi' ]]; then
-                pi list | grep -Fqx "  $source" && continue
+                pi list | grep -Fqx -e "  $source" -e "  $source (filtered)" && continue
                 source="$HOME/.local/share/pstack-pi"
             fi
-            pi list | grep -Fqx "  $source" || { echo "Missing Pi package: $source" >&2; exit 1; }
+            pi list | grep -Fqx -e "  $source" -e "  $source (filtered)" || { echo "Missing Pi package: $source" >&2; exit 1; }
         done < "$config/pi-packages.txt"
         for repo in joelhooks/rat-stack mattpocock/skills poteto/brainmaxxing poteto/noodle poteto/how poteto/verification-skill-example; do
             git -C "$sources/${repo//\//--}" log -1 --format="$repo: %h %cs"
         done
-        [[ -f "$HOME/.config/muster/roster.json" ]] || { echo 'Muster roster missing: run agent-tooling sync after choosing a Pi model.' >&2; exit 1; }
-        echo 'Muster: clone workers use muster-worker-worktree; desk queues use built-in Muster tools.'
         echo 'Existing Herdr sessions are never restarted automatically; check restart_needed above.'
         ;;
     help|--help|-h)
         printf '%s\n' 'Usage: agent-tooling sync | doctor | brain-init | rat-check' '' \
-            'sync: reconcile Pi packages, refresh reference sources, seed a private Muster roster.' \
+            'sync: reconcile Pi packages and refresh reference sources.' \
             'doctor: inspect installed tools, source revisions, and Herdr restart requirements.' \
             'brain-init: create the optional Brainmaxxing vault in the current project.' \
             'rat-check: bootstrap rat-stack with scoped Node/pnpm and run its fence.' \

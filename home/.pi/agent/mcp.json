@@ -40,7 +40,7 @@
       ]
     },
     "computer": {
-      "command": "open-computer-use",
+      "command": "cua-driver",
       "args": [
         "mcp"
       ],
@@ -61,7 +61,7 @@
         "mcp"
       ],
       "description": "Paper Desktop design canvas: read and edit frames, layers, styles, tokens, and comment threads in the open Paper file",
-      "exposure": "direct",
+      "exposure": "deferred",
       "timeout": 120
     },
     "sentry": {

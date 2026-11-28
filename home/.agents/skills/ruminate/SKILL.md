@@ -3,6 +3,7 @@ name: ruminate
 description: >-
   Mine past Claude Code or Pi conversations for uncaptured patterns, corrections, and knowledge.
   Cross-references with existing brain content. Triggers: "ruminate", "mine my history".
+disable-model-invocation: true
 ---
 
 # Ruminate

@@ -1,6 +1,7 @@
 ---
 name: rat-stack
 description: Use Joel Hooks' rat-stack scaffold and its pinned Effect, XState, Alchemy and verification fence. Use when creating a rat-stack project, studying its architecture, or refreshing its exact stack pins.
+disable-model-invocation: true
 ---
 
 # rat-stack scaffold

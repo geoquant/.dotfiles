@@ -4,6 +4,7 @@ description: >-
   Break down medium-to-large tasks into phased plans in brain/plans/. Planning only — does not
   implement. Use for new features, multi-file refactors, or architectural changes — not small
   fixes. Triggers: "plan this", "break this down".
+disable-model-invocation: true
 ---
 
 # Plan

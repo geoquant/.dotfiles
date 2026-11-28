@@ -19,7 +19,7 @@ agent-tooling doctor
 
 On a fresh Mac use `./dot init` first. Preserve and compare any existing pstack directory if stow reports conflicts; do not force adoption. Start a fresh Pi session afterward. Use Pi `/login` and `/model` to select an accessible provider, then `/skill:setup-pstack` to configure role models. Work gateway access is not guaranteed on a personal machine.
 
-Credentials, `auth.json`, live settings, MCP authentication, sessions, private model overlays, paid/private skills, and service state are deliberately excluded. Sign into services separately. MCP servers still require their executables and authentication (for example OrbStack for GitHub search); Computer tools need macOS permissions. Work-only Jira is not portable without its separate setup. No new agents, watches, or loops start during bootstrap.
+Credentials, `auth.json`, live settings, MCP authentication, sessions, private model overlays, paid/private skills, and service state are deliberately excluded. Sign into services separately. MCP servers still require their executables and authentication (for example OrbStack for GitHub search); Computer tools run `cua-driver mcp` (Homebrew cask `cuadriver`) and need macOS permissions: run `cua-driver permissions grant` once. Stratus team skills load only inside Stratus and its worktrees, through `home/.pi/agent/extensions/repo-opencode-skills.ts`, instead of being linked into `~/.agents/skills`. Work-only Jira is not portable without its separate setup. No new agents, watches, or loops start during bootstrap.
 
 The stack is installed locally and reproduced from this repository. Live Pi
 settings, models, credentials, memory and Muster state remain machine-local.
@@ -30,8 +30,7 @@ settings, models, credentials, memory and Muster state remain machine-local.
 | Herdr | Homebrew `herdr`; existing sessions are never restarted automatically |
 | Time | `joelhooks/pi-until`; session watches and recurring wakes |
 | Hands | `joelhooks/pi-bellwether`; direct Herdr tools and bounded watches |
-| Factories | `joelhooks/pi-muster`; projects, lanes, workers, verified packets, desk |
-| Messaging | `nicobailon/pi-intercom`; required by Muster |
+| Messaging | `nicobailon/pi-intercom`; session-to-session asks and handovers |
 | Floor | `joelhooks/rat-stack`; separate reference/template checkout, scoped Node/pnpm |
 | Matt Pocock | Engineering + productivity skills; current source revision and fork mode in `skill-sources.json` |
 | Lauren Tan | Brainmaxxing memory loop, Noodle CLI skill, How, behavior-verification fork |
@@ -170,6 +169,11 @@ Paid skills and the local tldraw skill remain in `~/.skills-private`, not GitHub
 public dotfiles; restore their ignored links separately on another machine.
 
 ## Muster portability and safety
+
+Muster is not installed by default (removed 2026-11-28: about 25 calls in 60
+days, and its 27 tools cost about 10.6k tokens on every call). To bring it
+back, add `git:github.com/joelhooks/pi-muster` to `pi-packages.txt` and run
+`agent-tooling sync`. The notes below still apply when it is installed.
 
 A private `~/.config/muster/roster.json` is seeded from the live Pi default model
 only when absent. Existing rosters are never overwritten. No private gateway
