@@ -138,3 +138,6 @@ home/.local/share/pstack-pi/**/node_modules/
 
 # agent-tooling sync clones upstream sources here (folded stow dir)
 home/.local/share/agent-tooling/sources/
+
+# Braintrust CLI binary (56 MB, installed separately)
+home/.local/bin/bt
