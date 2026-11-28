@@ -53,6 +53,7 @@ brew "zoxide"
 
 cask "1password"
 cask "anomalyco/tap/hex"
+cask "claude-code"
 cask "cleanshot"
 cask "discord"
 cask "elgato-camera-hub"
