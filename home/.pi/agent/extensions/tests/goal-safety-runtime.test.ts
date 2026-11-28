@@ -15,6 +15,7 @@ async function withRuntime(run: (runner: ExtensionRunner, session: SessionManage
 	delete process.env.PI_GOAL_BUDGET_ID;
 	budgetState.__piTaskBudgetInherited = null;
 	process.env.HOME = cwd;
+	process.env.PI_GOAL_SAFETY_NO_METRICS = "1";
 	try {
 		const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false });
 		const loaded = await discoverAndLoadExtensions([join(import.meta.dirname, "..", "goal-safety", "index.ts")], cwd, join(cwd, ".agent"));
@@ -86,4 +87,27 @@ test("hitting USD 100 stops the task; follow-ups are refused; a new user prompt 
 	await runner.emitInput("new task", undefined, "interactive");
 	await runner.emit({ type: "turn_start", turnIndex: 0, timestamp: Date.now() });
 	assert.equal(aborts(), after);
+}));
+
+test("the daily cap refuses requests across tasks; a new prompt does not lift it; override does", async () => withRuntime(async (runner, _session, aborts) => {
+	await runner.emit({ type: "session_start" } as never);
+	const usage = (total: number) => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total } });
+	for (let i = 0; i < 4; i++) {
+		await runner.emitInput(`task ${i}`, undefined, "interactive");
+		await runner.emit({ type: "turn_start", turnIndex: 0, timestamp: Date.now() });
+		await runner.emit({ type: "message_end", message: { role: "assistant", content: [], usage: usage(80), stopReason: "stop", timestamp: Date.now() + i } } as never);
+		await runner.emit({ type: "agent_end", messages: [] } as never);
+	}
+	const before = aborts();
+	await runner.emitInput("fresh task", undefined, "interactive");
+	await runner.emit({ type: "turn_start", turnIndex: 0, timestamp: Date.now() });
+	assert.ok(aborts() > before, "a $320 day must refuse the next request even in a new task");
+	await runner.emit({ type: "agent_end", messages: [] } as never);
+	const command = runner.getCommand("budget");
+	assert.ok(command);
+	await command.handler("override 100 testing", runner.createCommandContext());
+	const afterOverride = aborts();
+	await runner.emitInput("after override", undefined, "interactive");
+	await runner.emit({ type: "turn_start", turnIndex: 0, timestamp: Date.now() });
+	assert.equal(aborts(), afterOverride);
 }));

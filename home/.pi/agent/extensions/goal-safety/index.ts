@@ -1,11 +1,13 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	TaskSpendLedger, TASK_SPEND_LIMIT_USD, goalContinuationDisposition, messageCostUsd, requestCostUpperBound,
-	type GoalIdentity,
+	type GoalIdentity, type PricedModel,
 } from "./goal-safety-policy.ts";
+import { DailySpendLedger, dailyMessageCostUsd, loadDailyLimit, utcDay, type DailyStatus, type Rates } from "./daily-cap.ts";
+import { AiMetricsClient } from "../token-pace/remote.ts";
 
 type RecordValue = Record<string, unknown>;
 function object(value: unknown): RecordValue | null {
@@ -42,11 +44,52 @@ if (!("__piTaskBudgetInherited" in globalState)) globalState.__piTaskBudgetInher
  * (compaction continuations, queued extension messages). Child pi processes share the parent's task budget.
  */
 export default function taskBudget(pi: ExtensionAPI): void {
-	const ledger = new TaskSpendLedger(join(homedir(), ".pi", "agent", "goal-safety-ledger"));
+	const ledgerDir = join(homedir(), ".pi", "agent", "goal-safety-ledger");
+	const ledger = new TaskSpendLedger(ledgerDir);
+	const agentDir = getAgentDir();
+	const daily = new DailySpendLedger(ledgerDir, () => loadDailyLimit(agentDir));
+	const metrics = new AiMetricsClient();
 	const inherited = globalState.__piTaskBudgetInherited;
 	let taskId = "";
 	let request: { taskId: string; id: string } | null = null;
 	let discard = false;
+	let lastDailyNotice = 0;
+	let warnedDay = "";
+
+	/** Real per-Mtok rates for a model; unpriced bridges (cost 0) borrow a priced catalog entry with the same id. */
+	const ratesFor = (ctx: ExtensionContext, provider: string | undefined, modelId: string | undefined): Rates | undefined => {
+		const priced = (m: { cost?: Rates } | undefined) => !!m?.cost && m.cost.input > 0 && m.cost.output > 0;
+		try {
+			const models = ctx.modelRegistry.getAll();
+			const own = models.find(m => m.provider === provider && m.id === modelId);
+			if (priced(own)) return own!.cost;
+			const twin = models.find(m => m.id === modelId && priced(m));
+			return twin?.cost;
+		} catch { return undefined; }
+	};
+	const pricedModel = (ctx: ExtensionContext): PricedModel | undefined => {
+		const model = ctx.model;
+		if (!model) return undefined;
+		const cost = ratesFor(ctx, model.provider, model.id);
+		return cost ? { ...model, cost } : model;
+	};
+
+	const pollMetrics = (force = false): Promise<void> | undefined => {
+		if (process.env.PI_GOAL_SAFETY_NO_METRICS === "1") return undefined;
+		try { if (!daily.claimPoll(new Date(), force)) return undefined; } catch { return undefined; }
+		const day = utcDay();
+		return metrics.fetchToday(day).then(result => {
+			if (utcDay() !== day) return;
+			try { daily.applyRemote(result.ok ? { ok: true, totalUsd: result.today?.totalCost } : { ok: false, reason: result.reason }); } catch { /* best effort */ }
+		});
+	};
+	const describeDaily = (s: DailyStatus): string => {
+		const remote = s.remoteTotalUsd !== undefined
+			? `ai-metrics $${s.remoteTotalUsd.toFixed(2)}${s.remoteFetchedAt ? ` (polled ${Math.round((Date.now() - s.remoteFetchedAt) / 60000)}m ago)` : ""}`
+			: s.remoteError ? `ai-metrics unavailable: ${s.remoteError}` : "ai-metrics has no row for today yet";
+		const overrides = s.overrides.length ? `\nOverrides: ${s.overrides.map(o => `+$${o.amountUsd} (${o.reason})`).join(", ")}` : "";
+		return `Today (UTC ${s.day}): $${s.spentUsd.toFixed(2)} of $${s.limitUsd.toFixed(0)} daily cap\nLocal Pi spend $${s.localSpentUsd.toFixed(2)} · ${remote}${overrides}`;
+	};
 
 	const identity = (ctx: ExtensionContext): string => {
 		if (inherited) return inherited;
@@ -112,7 +155,19 @@ export default function taskBudget(pi: ExtensionAPI): void {
 		if (request !== null) return;
 		const id = identity(ctx);
 		try {
-			const estimate = requestCostUpperBound(ctx.model, ctx.getContextUsage()?.tokens);
+			const estimate = requestCostUpperBound(pricedModel(ctx), ctx.getContextUsage()?.tokens);
+			void pollMetrics();
+			const refusal = daily.admit(estimate);
+			if (refusal) {
+				// Not a task stop: nothing is persisted, so the cap lifts at the UTC day boundary or on override.
+				ctx.abort();
+				if (Date.now() - lastDailyNotice > 60_000) {
+					lastDailyNotice = Date.now();
+					pi.appendEntry("pi-goal-safety", { kind: "daily-cap", reason: refusal });
+					notify(ctx, `Request refused: ${refusal}. A new prompt won't lift it; it resets at 00:00 UTC, or run /budget override <usd> <reason>.`, "error");
+				}
+				return;
+			}
 			const requestId = randomUUID();
 			if (!ledger.reserve(id, requestId, estimate)) {
 				stop(ctx, id, ledger.read(id).stoppedReason ?? `USD ${TASK_SPEND_LIMIT_USD} task budget reached`);
@@ -130,6 +185,18 @@ export default function taskBudget(pi: ExtensionAPI): void {
 
 	pi.on("message_end", (event, ctx) => {
 		if (event.message.role !== "assistant") return;
+		// Every assistant message counts toward the day, whether or not a task reservation was taken.
+		try {
+			const message = event.message;
+			const cost = dailyMessageCostUsd(message.usage, ratesFor(ctx, message.provider, message.model));
+			const status = daily.charge(`${ctx.sessionManager.getSessionId()}:${message.timestamp}`, cost, new Date(message.timestamp || Date.now()));
+			if (status.spentUsd >= status.limitUsd * 0.8 && warnedDay !== status.day && status.spentUsd < status.limitUsd) {
+				warnedDay = status.day;
+				notify(ctx, `Daily spend at $${status.spentUsd.toFixed(0)} of $${status.limitUsd.toFixed(0)} (UTC day). Requests stop at the cap.`, "warning");
+			}
+		} catch (error) {
+			notify(ctx, `Daily cap could not record spend: ${error instanceof Error ? error.message : String(error)}`, "warning");
+		}
 		const pending = request;
 		request = null;
 		if (!pending) return;
@@ -147,6 +214,26 @@ export default function taskBudget(pi: ExtensionAPI): void {
 		// Subagents and other child pi processes inherit the env and charge the same task.
 		process.env[BUDGET_ENV] = identity(ctx);
 		return undefined;
+	});
+
+	pi.registerCommand("budget", {
+		description: "Show today's spend against the daily cap; `/budget override <usd> <reason>` raises today's cap",
+		handler: async (args, ctx) => {
+			const [verb, amount, ...rest] = args.trim().split(/\s+/);
+			try {
+				if (verb === "override") {
+					const status = daily.override(Number(amount), rest.join(" "));
+					pi.appendEntry("pi-goal-safety", { kind: "daily-override", amountUsd: Number(amount), reason: rest.join(" ") });
+					ctx.ui.notify(`Daily cap raised for today.\n${describeDaily(status)}`, "warning");
+					return;
+				}
+				if (verb && verb !== "refresh") { ctx.ui.notify("Usage: /budget | /budget refresh | /budget override <usd> <reason>", "error"); return; }
+				await pollMetrics(true);
+				ctx.ui.notify(describeDaily(daily.read()), "info");
+			} catch (error) {
+				ctx.ui.notify(`/budget: ${error instanceof Error ? error.message : String(error)}`, "error");
+			}
+		},
 	});
 
 	pi.on("agent_end", () => {

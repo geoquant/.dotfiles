@@ -1,8 +1,22 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
-/** Maximum USD one task may spend. A task is an active goal, or one user prompt plus its automatic follow-ups. */
-export const TASK_SPEND_LIMIT_USD = 100;
+/**
+ * Maximum USD one task may spend. A task is an active goal, or one user prompt plus its automatic follow-ups.
+ * `~/.pi/agent/goal-safety.json` `taskLimitUsd`: a positive number sets it, `null` or `0` turns the task cap off
+ * (the daily cap still applies). Absent or unreadable: USD 100.
+ */
+export const TASK_SPEND_LIMIT_USD = loadTaskLimit();
+
+function loadTaskLimit(): number {
+	try {
+		const raw = JSON.parse(readFileSync(join(homedir(), ".pi", "agent", "goal-safety.json"), "utf8")) as { taskLimitUsd?: unknown };
+		if (raw.taskLimitUsd === null || raw.taskLimitUsd === 0) return Number.POSITIVE_INFINITY;
+		if (typeof raw.taskLimitUsd === "number" && raw.taskLimitUsd > 0) return raw.taskLimitUsd;
+	} catch {}
+	return 100;
+}
 
 /**
  * Per-million-token rates used when a model reports no price (e.g. internal gateway models priced at 0).
