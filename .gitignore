@@ -132,3 +132,6 @@ home/.agents/skills/ui-prototype
 # Personal skill stored in skills-private; restore its local link on bootstrap.
 home/.agents/skills/product-description
 home/.agents/skills/tldraw-offline
+
+# pstack-pi script dependencies (installed by pstack-pi-build.sh)
+home/.local/share/pstack-pi/**/node_modules/

@@ -3,6 +3,7 @@ name: meditate
 description: >-
   Audit and evolve the brain vault — prune outdated content, discover cross-cutting principles,
   review skills for structural encoding opportunities. Triggers: "meditate", "audit the brain".
+disable-model-invocation: true
 ---
 
 # Meditate

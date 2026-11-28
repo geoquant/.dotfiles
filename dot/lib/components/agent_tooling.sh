@@ -1,5 +1,6 @@
-# Personal agent tooling (not in dmmulroy's upstream): Pi's visual settings and
-# ~/.local/bin/agent-tooling sync, which installs the local skill and package stack.
+# Personal agent tooling (not in dmmulroy's upstream): Pi's visual settings,
+# ~/.local/bin/agent-tooling sync (the local skill and package stack), and
+# skill-visibility apply (~/.agents/skill-visibility.conf).
 __define_component agent_tooling all optional "Agent tooling (Pi settings, skills, packages)"
 
 AGENT_TOOLING_BIN="${HOME_DIR}/.local/bin/agent-tooling"
@@ -10,7 +11,9 @@ component_agent_tooling_install() {
         return 0
     fi
     __ensure_pi_visual_settings || return 1
-    "$AGENT_TOOLING_BIN" sync
+    "$AGENT_TOOLING_BIN" sync || return 1
+    # After `pi update` (pi component) resets git packages: reapply which skills agents see.
+    "${HOME_DIR}/.local/bin/skill-visibility" apply
 }
 
 component_agent_tooling_update() {

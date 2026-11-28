@@ -6,6 +6,7 @@ description: >-
   stage composition, and the orders-next.json schema. Use when running noodle commands,
   editing .noodle.toml, writing or updating a skill's schedule field, authoring new
   task-type skills, or asking "how to run noodle", "noodle help", "configure noodle".
+disable-model-invocation: true
 ---
 
 # Noodle
