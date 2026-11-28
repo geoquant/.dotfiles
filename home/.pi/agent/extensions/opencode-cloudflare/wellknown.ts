@@ -38,6 +38,8 @@ export interface GatewayRouteConfig {
 	baseUrl: string;
 	headers: Record<string, string>;
 	models: Record<string, GatewayModelConfig>;
+	whitelist?: string[];
+	blacklist?: string[];
 }
 
 export interface GatewayWellKnownResponse {
@@ -60,6 +62,8 @@ interface GatewayRemoteProviderConfig {
 		headers?: Record<string, unknown>;
 	};
 	models?: Record<string, GatewayModelConfig>;
+	whitelist?: string[];
+	blacklist?: string[];
 }
 
 export interface GatewayRemoteConfig {
@@ -140,6 +144,8 @@ function resolveRouteConfig(raw: GatewayWellKnownResponse | undefined, backend: 
 		baseUrl: options?.baseURL || options?.baseUrl || DEFAULT_ROUTE_URLS[backend],
 		headers: normalizeHeaders(options?.headers, backend),
 		models: providerConfig?.models || {},
+		whitelist: providerConfig?.whitelist,
+		blacklist: providerConfig?.blacklist,
 	};
 }
 
@@ -191,6 +197,7 @@ function resolveGatewayConfig(raw: GatewayWellKnownResponse | undefined): Resolv
 			google: resolveRouteConfig(raw, "google"),
 			xai: resolveRouteConfig(raw, "xai"),
 			"workers-ai": resolveRouteConfig(raw, "workers-ai"),
+			cf: resolveRouteConfig(raw, "cf"),
 		},
 		raw,
 	};

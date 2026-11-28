@@ -5,8 +5,8 @@ import {
 	type AssistantMessageEventStream,
 	type TranscriptContext,
 	createAssistantMessageEventStream,
-	getCurrentSystemPrompt,
 	streamSimpleAnthropic,
+	streamSimpleGoogle,
 	streamSimpleOpenAICompletions,
 	streamSimpleOpenAIResponses,
 	type Model,
@@ -35,6 +35,31 @@ function normalizeEvent(event: AssistantMessageEvent, visibleModel: Model<Api>):
 		default:
 			return { ...event, partial: normalizeAssistantMessage(event.partial, visibleModel) };
 	}
+}
+
+/**
+ * Saved replies carry this provider's visible identity (api `opencode-cloudflare`), but the
+ * delegated streamer replays history only for messages from its own provider, api and model:
+ * from any other it strips thinking and thought signatures, and Gemini then refuses replayed
+ * tool calls ("Function call is missing a thought_signature"). Relabel our own replies as the
+ * delegated model's so signatures and thinking survive the replay.
+ */
+function relabelHistoryForDelegate(
+	context: TranscriptContext,
+	visibleModel: Model<Api>,
+	delegatedModel: Model<Api>,
+): TranscriptContext {
+	return {
+		...context,
+		messages: context.messages.map((message) =>
+			message.role === "assistant" &&
+			message.provider === visibleModel.provider &&
+			message.api === visibleModel.api &&
+			message.model === visibleModel.id
+				? { ...message, provider: delegatedModel.provider, api: delegatedModel.api, model: delegatedModel.id }
+				: message,
+		),
+	} as TranscriptContext;
 }
 
 function createErrorMessage(model: Model<Api>, error: unknown): AssistantMessage {
@@ -81,192 +106,8 @@ function buildAnthropicDelegatedModel(model: Model<Api>): Model<Api> {
 	};
 }
 
-function createGooglePayload(model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions | undefined): Record<string, unknown> {
-	const userParts = context.messages.flatMap((message) => {
-		if (message.role !== "user") return [];
-		if (typeof message.content === "string") {
-			return [{ text: message.content }];
-		}
-		return message.content
-			.filter((part) => part.type === "text")
-			.map((part) => ({ text: part.text }));
-	});
-
-	const payload: Record<string, unknown> = {
-		contents: [{ role: "user", parts: userParts.length > 0 ? userParts : [{ text: "" }] }],
-	};
-
-	const systemPrompt = getCurrentSystemPrompt(context.messages);
-	if (systemPrompt) {
-		payload.systemInstruction = { parts: [{ text: systemPrompt }] };
-	}
-
-	if (options?.temperature !== undefined || options?.maxTokens !== undefined) {
-		const generationConfig: Record<string, unknown> = {};
-		if (options?.temperature !== undefined) generationConfig.temperature = options.temperature;
-		if (options?.maxTokens !== undefined) generationConfig.maxOutputTokens = options.maxTokens;
-		payload.generationConfig = generationConfig;
-	}
-
-	return payload;
-}
-
-async function* parseGoogleSse(response: Response): AsyncGenerator<Record<string, unknown>> {
-	const reader = response.body?.getReader();
-	if (!reader) {
-		throw new Error("Google gateway response body is empty");
-	}
-
-	const decoder = new TextDecoder("utf-8");
-	let buffer = "";
-	const delimiters = ["\n\n", "\r\r", "\r\n\r\n"] as const;
-
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			buffer += decoder.decode(value, { stream: true });
-
-			while (true) {
-				let delimiterIndex = -1;
-				let delimiterLength = 0;
-				for (const delimiter of delimiters) {
-					const index = buffer.indexOf(delimiter);
-					if (index !== -1 && (delimiterIndex === -1 || index < delimiterIndex)) {
-						delimiterIndex = index;
-						delimiterLength = delimiter.length;
-					}
-				}
-				if (delimiterIndex === -1) break;
-
-				const event = buffer.slice(0, delimiterIndex).trim();
-				buffer = buffer.slice(delimiterIndex + delimiterLength);
-				if (!event) continue;
-
-				const dataLines = event
-					.split(/\r?\n/)
-					.filter((line) => line.startsWith("data:"))
-					.map((line) => line.slice(5).trim())
-					.filter(Boolean);
-				if (dataLines.length === 0) continue;
-
-				const json = dataLines.join("\n");
-				if (json === "[DONE]") continue;
-				yield JSON.parse(json) as Record<string, unknown>;
-			}
-		}
-	} finally {
-		reader.releaseLock();
-	}
-}
-
-function createGoogleTextMessage(model: Model<Api>, text: string, timestamp: number): AssistantMessage {
-	return {
-		role: "assistant",
-		content: text ? [{ type: "text", text }] : [],
-		api: model.api,
-		provider: model.provider,
-		model: model.id,
-		usage: {
-			input: 0,
-			output: 0,
-			cacheRead: 0,
-			cacheWrite: 0,
-			totalTokens: 0,
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-		},
-		stopReason: "stop",
-		timestamp,
-	};
-}
-
-function streamGoogleViaGateway(
-	model: Model<Api>,
-	context: TranscriptContext,
-	options: SimpleStreamOptions | undefined,
-	token: string,
-): AssistantMessageEventStream {
-	const stream = createAssistantMessageEventStream();
-
-	(async () => {
-		const timestamp = Date.now();
-		const output = createGoogleTextMessage(model, "", timestamp);
-
-		try {
-			const payload = createGooglePayload(model, context, options);
-			const headers = {
-				"Content-Type": "application/json",
-				...(model.headers || {}),
-				...(options?.headers || {}),
-				Authorization: `Bearer ${token}`,
-			};
-			const response = await fetch(`${model.baseUrl}/models/${model.id}:streamGenerateContent?alt=sse`, {
-				method: "POST",
-				headers,
-				body: JSON.stringify(payload),
-				signal: options?.signal,
-			});
-			if (!response.ok) {
-				throw new Error(await response.text());
-			}
-
-			stream.push({ type: "start", partial: output });
-			let started = false;
-			let text = "";
-
-			for await (const chunk of parseGoogleSse(response)) {
-				const candidate = Array.isArray(chunk.candidates) ? chunk.candidates[0] : undefined;
-				const parts = candidate && typeof candidate === "object" && Array.isArray(candidate.content?.parts)
-					? candidate.content.parts
-					: [];
-				for (const part of parts) {
-					if (!part || typeof part !== "object" || typeof part.text !== "string") continue;
-					if (!started) {
-						started = true;
-						output.content = [{ type: "text", text: "" }];
-						stream.push({ type: "text_start", contentIndex: 0, partial: output });
-					}
-					text += part.text;
-					(output.content[0] as { type: "text"; text: string }).text = text;
-					stream.push({ type: "text_delta", contentIndex: 0, delta: part.text, partial: output });
-				}
-				if (chunk.usageMetadata && typeof chunk.usageMetadata === "object") {
-					const usage = chunk.usageMetadata as {
-						promptTokenCount?: number;
-						candidatesTokenCount?: number;
-						cachedContentTokenCount?: number;
-						totalTokenCount?: number;
-					};
-					output.usage.input = usage.promptTokenCount || 0;
-					output.usage.output = usage.candidatesTokenCount || 0;
-					output.usage.cacheRead = usage.cachedContentTokenCount || 0;
-					output.usage.totalTokens = usage.totalTokenCount || (output.usage.input + output.usage.output + output.usage.cacheRead);
-				}
-			}
-
-			if (started) {
-				stream.push({ type: "text_end", contentIndex: 0, content: text, partial: output });
-			}
-			stream.push({ type: "done", reason: "stop", message: output });
-			stream.end();
-		} catch (error) {
-			stream.push({
-				type: "error",
-				reason: options?.signal?.aborted ? "aborted" : "error",
-				error: {
-					...output,
-					stopReason: options?.signal?.aborted ? "aborted" : "error",
-					errorMessage: error instanceof Error ? error.message : String(error),
-				},
-			});
-			stream.end();
-		}
-	})();
-
-	return stream;
-}
-
 function createDelegatedStream(
+	visibleModel: Model<Api>,
 	model: Model<Api>,
 	route: RouteDescriptor,
 	context: TranscriptContext,
@@ -274,14 +115,20 @@ function createDelegatedStream(
 	token: string,
 ): AssistantMessageEventStream {
 	switch (route.api) {
-		case "anthropic-messages":
-			return streamSimpleAnthropic(buildAnthropicDelegatedModel(model) as Model<"anthropic-messages">, context, options);
+		case "anthropic-messages": {
+			const anthropicModel = buildAnthropicDelegatedModel(model);
+			return streamSimpleAnthropic(anthropicModel as Model<"anthropic-messages">, relabelHistoryForDelegate(context, visibleModel, anthropicModel), options);
+		}
 		case "openai-responses":
-			return streamSimpleOpenAIResponses(model as Model<"openai-responses">, context, options);
+			return streamSimpleOpenAIResponses(model as Model<"openai-responses">, relabelHistoryForDelegate(context, visibleModel, model), options);
 		case "google-generative-ai":
-			return streamGoogleViaGateway(model as Model<"google-generative-ai">, context, options, token);
+			// The Gemini SDK sends apiKey as x-goog-api-key; the gateway accepts the Access token there and as a bearer token.
+			return streamSimpleGoogle(model as Model<"google-generative-ai">, relabelHistoryForDelegate(context, visibleModel, model), {
+				...options,
+				headers: { ...options.headers, Authorization: `Bearer ${token}` },
+			});
 		case "openai-completions":
-			return streamSimpleOpenAICompletions(model as Model<"openai-completions">, context, options);
+			return streamSimpleOpenAICompletions(model as Model<"openai-completions">, relabelHistoryForDelegate(context, visibleModel, model), options);
 		default:
 			throw new Error(`Unsupported delegated API for ${PROVIDER_ID}: ${route.api}`);
 	}
@@ -327,9 +174,16 @@ export function streamOpencodeCloudflare(
 			const delegatedOptions: SimpleStreamOptions = {
 				...options,
 				apiKey: token,
+				onPayload: async (payload, delegated) => {
+					const replacement = await options?.onPayload?.(payload, delegated);
+					const resolved = replacement === undefined ? payload : replacement;
+					return route.requestOptions && resolved && typeof resolved === "object"
+						? { ...resolved, ...route.requestOptions }
+						: resolved;
+				},
 			};
 
-			const innerStream = createDelegatedStream(delegatedModel, route, context, delegatedOptions, token);
+			const innerStream = createDelegatedStream(model, delegatedModel, route, context, delegatedOptions, token);
 			for await (const event of innerStream) {
 				stream.push(normalizeEvent(event, model));
 			}

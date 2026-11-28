@@ -58,9 +58,10 @@ try {
 
 	const request = capturedRequests.find((entry) => entry.url.includes(":streamGenerateContent?alt=sse"));
 	assert.ok(request, "expected a Google gateway request");
-	assert.equal(request.url, "https://opencode.cloudflare.dev/google-ai-studio/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse");
+	assert.equal(new URL(request.url).pathname, "/google-ai-studio/v1beta/models/gemini-2.5-flash:streamGenerateContent");
 	assert.equal(request.headers.get("authorization"), `Bearer ${gatewayToken}`);
-	assert.equal(request.headers.get("x-goog-api-key"), null);
+	// The Gemini SDK sends the key as x-goog-api-key; the gateway accepts the Access token there.
+	assert.equal(request.headers.get("x-goog-api-key"), gatewayToken);
 	assert.equal(request.headers.get("cf-access-token"), gatewayToken);
 
 	console.log("google auth regression checks passed");

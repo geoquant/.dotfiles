@@ -1,3 +1,4 @@
+import { readOpenCodeChatModels } from "./opencode-model-catalog.ts";
 import { getModels, type Api, type Model } from "@earendil-works/pi-ai/compat";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_ROUTE_URLS, type Backend } from "./constants.ts";
@@ -9,6 +10,7 @@ export interface RouteDescriptor {
 	baseUrl: string;
 	headers: Record<string, string>;
 	requestModelId?: string;
+	requestOptions?: Record<string, string>;
 	compat?: Model<Api>["compat"];
 }
 
@@ -116,14 +118,31 @@ export function getCatalog(): CatalogData {
 export async function refreshCatalog(forceReload: boolean = false): Promise<CatalogData> {
 	const gateway = await getGatewayConfig({ forceReload, fallbackToDefault: true });
 	activeCatalog = buildCatalogFromGateway(gateway);
+	for (const entry of readOpenCodeChatModels()) {
+		if (!gateway.enabledBackends.includes(entry.backend)) continue;
+		const route = gateway.routes[entry.backend];
+		if (route.blacklist?.includes(entry.model.id) || (route.whitelist && !route.whitelist.includes(entry.model.id))) continue;
+		if (activeCatalog.routes.has(entry.model.id)) continue;
+		const source = getModels(entry.backend).find((model) => model.id === entry.requestModelId);
+		const base = source ? toProviderModelConfig(applyGatewayModelLimit(source, route.models, entry.backend)) : entry.model;
+		activeCatalog.models.push({ ...base, id: entry.model.id, name: entry.model.name, cost: entry.model.cost || base.cost });
+		activeCatalog.routes.set(entry.model.id, {
+			backend: entry.backend,
+			api: source?.api || (entry.backend === "anthropic" ? "anthropic-messages" : entry.backend === "google" ? "google-generative-ai" : entry.backend === "openai" ? "openai-responses" : "openai-completions"),
+			baseUrl: route.baseUrl, headers: route.headers,
+			requestModelId: entry.requestModelId, requestOptions: entry.requestOptions,
+			compat: base.compat,
+		});
+		activeCatalog.counts[entry.backend]++;
+	}
 	return activeCatalog;
 }
 
 export function summarizeCatalog(catalog: CatalogData = activeCatalog): string {
-	return `anthropic=${catalog.counts.anthropic}, openai=${catalog.counts.openai}, google=${catalog.counts.google}, xai=${catalog.counts.xai}, workers-ai=${catalog.counts["workers-ai"]}`;
+	return `anthropic=${catalog.counts.anthropic}, openai=${catalog.counts.openai}, google=${catalog.counts.google}, xai=${catalog.counts.xai}, workers-ai=${catalog.counts["workers-ai"]}, cf=${catalog.counts.cf}`;
 }
 
-function toProviderModelConfig(model: Model<Api>): ProviderModelConfig {
+function toProviderModelConfig(model: Model<Api>): Extract<ProviderModelConfig, { compat?: unknown }> {
 	return {
 		id: model.id,
 		name: model.name,
@@ -132,7 +151,12 @@ function toProviderModelConfig(model: Model<Api>): ProviderModelConfig {
 		cost: model.cost,
 		contextWindow: model.contextWindow,
 		maxTokens: model.maxTokens,
-		compat: model.compat,
+		// The gateway accepts top-level effort, but rejects per-message effort and fallbacks.
+		compat: model.api === "anthropic-messages"
+			? { ...model.compat, supportsMidConvoEffort: false, allowedFallbackModels: undefined }
+			: model.compat,
+		thinkingLevelMap: model.thinkingLevelMap,
+		promptCache: model.promptCache,
 	};
 }
 
@@ -146,15 +170,13 @@ function applyGatewayModelLimit(model: Model<Api>, gatewayModels: Record<string,
 	};
 }
 
-function buildBuiltInModels(backend: Exclude<Backend, "workers-ai">, gatewayModels: Record<string, GatewayModelConfig>): Model<Api>[] {
+function buildBuiltInModels(backend: Exclude<Backend, "workers-ai" | "cf">, gatewayModels: Record<string, GatewayModelConfig>): Model<Api>[] {
 	const provider = backend === "google" ? "google" : backend;
 	const builtIns = getModels(provider as "anthropic" | "openai" | "google" | "xai") as Model<Api>[];
 
-	if (backend === "anthropic" && Object.keys(gatewayModels).length > 0) {
-		const allowlist = new Set(Object.keys(gatewayModels).map((id) => stripRoutePrefix(id, backend)));
-		return builtIns
-			.filter((model) => allowlist.has(model.id))
-			.map((model) => applyGatewayModelLimit(model, gatewayModels, backend));
+	// OpenCode model entries override metadata; only whitelist/blacklist restrict availability.
+	if (backend === "anthropic") {
+		return builtIns.map((model) => applyGatewayModelLimit(model, gatewayModels, backend));
 	}
 
 	if (backend === "xai") {
@@ -185,10 +207,7 @@ function buildBuiltInModels(backend: Exclude<Backend, "workers-ai">, gatewayMode
 	}
 
 	if (backend === "openai" && Object.keys(gatewayModels).length > 0) {
-		const allowlist = new Set(Object.keys(gatewayModels).map((id) => stripRoutePrefix(id, backend)));
-		const models = builtIns
-			.filter((model) => allowlist.has(model.id))
-			.map((model) => applyGatewayModelLimit(model, gatewayModels, backend));
+		const models = builtIns.map((model) => applyGatewayModelLimit(model, gatewayModels, backend));
 		const builtInIds = new Set(models.map((model) => model.id));
 		for (const [rawId, config] of Object.entries(gatewayModels)) {
 			const id = stripRoutePrefix(rawId, backend);
@@ -261,21 +280,32 @@ function buildCatalogFromGateway(gateway: Awaited<ReturnType<typeof getGatewayCo
 		google: 0,
 		xai: 0,
 		"workers-ai": 0,
+		cf: 0,
 	};
 
 	for (const backend of gateway.enabledBackends) {
 		const route = gateway.routes[backend];
-		if (backend === "workers-ai") {
+		const allowed = (id: string) => {
+			const normalized = stripRoutePrefix(id, backend);
+			return (!route.whitelist || route.whitelist.some((entry) => stripRoutePrefix(entry, backend) === normalized))
+				&& !route.blacklist?.some((entry) => stripRoutePrefix(entry, backend) === normalized);
+		};
+		if (backend === "workers-ai" || backend === "cf") {
 			const workers = buildWorkersModels(route.models, route.baseUrl || DEFAULT_ROUTE_URLS[backend], route.headers);
-			models.push(...workers.models);
-			for (const [modelId, descriptor] of workers.routes.entries()) {
-				routes.set(modelId, descriptor);
+			const available = workers.models.filter((model) => allowed(model.id));
+			models.push(...available);
+			for (const model of available) {
+				const descriptor = workers.routes.get(model.id);
+				if (descriptor) routes.set(model.id, {
+					...descriptor, backend,
+					requestModelId: backend === "cf" ? model.id : descriptor.requestModelId,
+				});
 			}
-			counts[backend] = workers.models.length;
+			counts[backend] = available.length;
 			continue;
 		}
 
-		const builtIns = buildBuiltInModels(backend, route.models);
+		const builtIns = buildBuiltInModels(backend, route.models).filter((model) => allowed(model.id));
 		for (const model of builtIns) {
 			models.push(toProviderModelConfig(model));
 			routes.set(model.id, {
@@ -283,7 +313,9 @@ function buildCatalogFromGateway(gateway: Awaited<ReturnType<typeof getGatewayCo
 				api: model.api,
 				baseUrl: route.baseUrl,
 				headers: route.headers,
-				compat: model.compat,
+				compat: model.api === "anthropic-messages"
+					? { ...model.compat, supportsMidConvoEffort: false, allowedFallbackModels: undefined }
+					: model.compat,
 			});
 		}
 		counts[backend] = builtIns.length;

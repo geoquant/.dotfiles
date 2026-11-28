@@ -1,4 +1,4 @@
-export type Backend = "anthropic" | "openai" | "google" | "xai" | "workers-ai";
+export type Backend = "anthropic" | "openai" | "google" | "xai" | "workers-ai" | "cf";
 
 export const PROVIDER_ID = "opencode.cloudflare.dev";
 export const PROVIDER_NAME = "OpenCode Cloudflare";
@@ -20,9 +20,14 @@ export const DEFAULT_ROUTE_URLS: Record<Backend, string> = {
 	google: `${GATEWAY_ORIGIN}/google-ai-studio/v1beta`,
 	xai: `${GATEWAY_ORIGIN}/grok`,
 	"workers-ai": `${GATEWAY_ORIGIN}/compat`,
+	cf: "https://gateway.opencode.cloudflare.dev/compat",
 };
 
 export const DEFAULT_ROUTE_HEADERS: Record<Backend, Record<string, string>> = {
+	cf: {
+		"cf-access-token": "{env:TOKEN}",
+		"X-Requested-With": "xmlhttprequest",
+	},
 	anthropic: {
 		"cf-access-token": "{env:TOKEN}",
 		"X-Requested-With": "xmlhttprequest",
@@ -46,4 +51,4 @@ export const DEFAULT_ROUTE_HEADERS: Record<Backend, Record<string, string>> = {
 	},
 };
 
-export const ENABLED_BACKENDS: Backend[] = ["anthropic", "openai", "google", "xai", "workers-ai"];
+export const ENABLED_BACKENDS: Backend[] = ["anthropic", "openai", "google", "xai", "workers-ai", "cf"];
