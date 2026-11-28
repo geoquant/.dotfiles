@@ -1,0 +1,6 @@
+#!/bin/sh
+# Save a Braintrust API key using Apple's hidden Keychain password prompt.
+set -eu
+printf '%s\n' 'Paste your Braintrust API key at the password prompt (input is hidden).' 'If asked to verify it, paste the same key again.'
+/usr/bin/security add-generic-password -U -a "$(id -un)" -s 'dev.braintrust.bt.api-key' -l 'Braintrust CLI API key' -T /usr/bin/security -w
+printf '\n%s\n' 'Braintrust API key saved in macOS Keychain.' 'In fish, run: set -e BRAINTRUST_API_KEY; bt projects list'
